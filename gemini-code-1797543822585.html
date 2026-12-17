@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en-us">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=no" />
+  <title>Google Docs</title>
+  <meta name="theme-color" content="#ffffff" />
+  <link rel="icon" href="https://ssl.gstatic.com/docs/documents/images/kix-favicon7.ico" type="image/x-icon" />
+  <link rel="shortcut icon" href="https://ssl.gstatic.com/docs/documents/images/kix-favicon7.ico" type="image/x-icon" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
+
+  <!-- In-memory IndexedDB shim for file:// & about:blank opaque origins -->
+  <script>
+    (function () {
+      let idbBlocked = false;
+      try {
+        if (location.protocol === "file:" || location.origin === "null" || !window.indexedDB) {
+          idbBlocked = true;
+        }
+      } catch (e) {
+        idbBlocked = true;
+      }
+
+      if (idbBlocked) {
+        const memStores = new Map();
+        const memIndexes = new Map();
+
+        function fireEv(fn, targetObj) {
+          if (typeof fn === "function") {
+            fn.call(targetObj, { target: targetObj, currentTarget: targetObj, srcElement: targetObj });
+          }
+        }
+
+        function makeAsyncReq(val, tx) {
+          const r = { result: val, error: null, onsuccess: null, onerror: null };
+          setTimeout(() => {
+            fireEv(r.onsuccess, r);
+            if (tx) fireEv(tx.oncomplete, tx);
+          }, 0);
+          return r;
+        }
+
+        function makeObjectStore(kv, idxSet, tx) {
+          const indexObj = {
+            get: (k) => makeAsyncReq(kv.get(k), tx),
+            getAll: () => makeAsyncReq(Array.from(kv.values()), tx),
+            getAllKeys: () => makeAsyncReq(Array.from(kv.keys()), tx),
+            openCursor: () => makeAsyncReq(null, tx),
+            openKeyCursor: () => makeAsyncReq(null, tx)
+          };
+          return {
+            indexNames: {
+              contains: (n) => idxSet.has(n),
+              item: (i) => Array.from(idxSet)[i] || null,
+              get length() { return idxSet.size; }
+            },
+            createIndex: (n) => { if (n) idxSet.add(n); return indexObj; },
+            index: () => indexObj,
+            get: (k) => makeAsyncReq(kv.get(k), tx),
+            getAll: () => makeAsyncReq(Array.from(kv.values()), tx),
+            getAllKeys: () => makeAsyncReq(Array.from(kv.keys()), tx),
+            put: (v, k) => {
+              const key = k !== undefined ? k : (v && v.url ? v.url : String(kv.size));
+              kv.set(key, v);
+              return makeAsyncReq(key, tx);
+            },
+            add: (v, k) => {
+              const key = k !== undefined ? k : (v && v.url ? v.url : String(kv.size));
+              kv.set(key, v);
+              return makeAsyncReq(key, tx);
+            },
+            delete: (k) => { kv.delete(k); return makeAsyncReq(undefined, tx); },
+            clear: () => { kv.clear(); return makeAsyncReq(undefined, tx); },
+            openCursor: () => makeAsyncReq(null, tx),
+            openKeyCursor: () => makeAsyncReq(null, tx)
+          };
+        }
+
+        const fakeIDB = {
+          open: function (name) {
+            const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null, transaction: null };
+            setTimeout(() => {
+              if (!memStores.has(name)) memStores.set(name, new Map());
+              if (!memIndexes.has(name)) memIndexes.set(name, new Map());
+              const storeMap = memStores.get(name);
+              const idxMap = memIndexes.get(name);
+              function ensureStore(s) {
+                if (!storeMap.has(s)) storeMap.set(s, new Map());
+                if (!idxMap.has(s)) idxMap.set(s, new Set());
+              }
+              const db = {
+                name,
+                version: 1,
+                objectStoreNames: {
+                  contains: (s) => storeMap.has(s),
+                  item: (i) => Array.from(storeMap.keys())[i] || null,
+                  get length() { return storeMap.size; }
+                },
+                createObjectStore: (s) => { ensureStore(s); return makeObjectStore(storeMap.get(s), idxMap.get(s), null); },
+                deleteObjectStore: (s) => { storeMap.delete(s); idxMap.delete(s); },
+                transaction: (stores) => {
+                  const sName = Array.isArray(stores) ? stores[0] : stores;
+                  ensureStore(sName);
+                  const tx = {
+                    db: db,
+                    oncomplete: null,
+                    onerror: null,
+                    onabort: null,
+                    objectStore: (nameArg) => {
+                      const targetName = nameArg || sName;
+                      ensureStore(targetName);
+                      return makeObjectStore(storeMap.get(targetName), idxMap.get(targetName), tx);
+                    }
+                  };
+                  return tx;
+                },
+                close: () => {}
+              };
+              req.result = db;
+              req.transaction = db.transaction("__upgrade__");
+              fireEv(req.onupgradeneeded, req);
+              fireEv(req.onsuccess, req);
+            }, 0);
+            return req;
+          },
+          deleteDatabase: function (name) {
+            memStores.delete(name);
+            memIndexes.delete(name);
+            return makeAsyncReq(undefined, null);
+          }
+        };
+        try {
+          Object.defineProperty(window, "indexedDB", { value: fakeIDB, configurable: true });
+        } catch (e) {}
+      }
+    })();
+  </script>
+
+  <!-- Tab Cloak + HUD + Web Audio Auto-Unlock -->
+  <script>
+    (function () {
+      const DOCS_TITLE = "Google Docs";
+      const DOCS_ICON = "https://ssl.gstatic.com/docs/documents/images/kix-favicon7.ico";
+
+      function ensureCloak(doc) {
+        const d = doc || document;
+        try {
+          if (d.title !== DOCS_TITLE) d.title = DOCS_TITLE;
+          let link = d.querySelector('link[rel="icon"]');
+          if (!link) {
+            link = d.createElement("link");
+            link.rel = "icon";
+            link.href = DOCS_ICON;
+            (d.head || d.documentElement).appendChild(link);
+          } else if (link.href !== DOCS_ICON) {
+            link.href = DOCS_ICON;
+          }
+        } catch (e) {}
+      }
+
+      function ensureHud() {
+        if (!document.body) return;
+        let hud = document.getElementById("hud-bar");
+        if (!hud) {
+          hud = document.createElement("div");
+          hud.id = "hud-bar";
+          hud.innerHTML =
+            '<button class="hud-btn" id="btn-ab" onclick="openCloaked()">about:blank</button>' +
+            '<button class="hud-btn" id="btn-fs" onclick="toggleFullscreen()">Fullscreen</button>';
+          document.body.appendChild(hud);
+        } else if (hud.parentNode !== document.body || document.body.lastElementChild !== hud) {
+          document.body.appendChild(hud);
+        }
+      }
+
+      ensureCloak(document);
+      window.addEventListener("DOMContentLoaded", () => { ensureCloak(document); ensureHud(); });
+      window.addEventListener("load", () => { ensureCloak(document); ensureHud(); });
+      setInterval(() => { ensureCloak(document); ensureHud(); }, 500);
+
+      const audioCtxs = [];
+      const OrigAudioContext = window.AudioContext || window.webkitAudioContext;
+      if (OrigAudioContext) {
+        const PatchedAudioContext = function (opts) {
+          const ctx = new OrigAudioContext(opts);
+          audioCtxs.push(ctx);
+          return ctx;
+        };
+        PatchedAudioContext.prototype = OrigAudioContext.prototype;
+        window.AudioContext = PatchedAudioContext;
+        if (window.webkitAudioContext) window.webkitAudioContext = PatchedAudioContext;
+
+        const resumeAll = () => {
+          audioCtxs.forEach((c) => {
+            if (c && c.state === "suspended") c.resume().catch(() => {});
+          });
+        };
+        ["pointerdown", "mousedown", "click", "keydown", "touchstart"].forEach((evt) => {
+          window.addEventListener(evt, resumeAll, { capture: true, passive: true });
+        });
+      }
+
+      const origLock = Element.prototype.requestPointerLock || function () {};
+      Element.prototype.requestPointerLock = function () {
+        try {
+          const res = origLock.apply(this, arguments);
+          if (res && typeof res.catch === "function") res.catch(() => {});
+          return res;
+        } catch (e) {}
+      };
+    })();
+
+    function openCloaked() {
+      const btn = document.getElementById("btn-ab");
+      const win = window.open("about:blank", "_blank");
+      if (!win || win.closed) {
+        if (btn) {
+          btn.textContent = "Allow Popups!";
+          setTimeout(() => { btn.textContent = "about:blank"; }, 3000);
+        }
+        return;
+      }
+      try {
+        const clone = document.documentElement.cloneNode(true);
+        clone.querySelectorAll("#hud-bar").forEach((el) => el.remove());
+        const cOverlay = clone.querySelector("#loader-overlay");
+        if (cOverlay) {
+          cOverlay.classList.remove("fade-out");
+          cOverlay.removeAttribute("style");
+        }
+        win.document.open();
+        win.document.write("<!DOCTYPE html>\n" + clone.outerHTML);
+        win.document.close();
+        win.document.title = "Google Docs";
+      } catch (e) {}
+    }
+
+    function toggleFullscreen() {
+      const canvas = document.querySelector("#unity-canvas");
+      if (window.unityInstance && typeof window.unityInstance.SetFullscreen === "function") {
+        try { window.unityInstance.SetFullscreen(1); } catch (e) {}
+      }
+      const target = document.documentElement;
+      if (!document.fullscreenElement) {
+        const req = target.requestFullscreen || target.webkitRequestFullscreen || target.mozRequestFullScreen || target.msRequestFullscreen;
+        if (req) Promise.resolve(req.call(target)).catch(() => {});
+      } else {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+        if (exit) Promise.resolve(exit.call(document)).catch(() => {});
+      }
+      if (canvas) try { canvas.focus(); } catch (e) {}
+    }
+  </script>
+
+  <style>
+    :root {
+      color-scheme: light;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #000;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+    }
+
+    #wrap {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+
+    #unity-canvas {
+      background: #000;
+      width: 100%;
+      height: 100%;
+      max-width: 100vw;
+      max-height: 100vh;
+      outline: none;
+      display: block;
+    }
+
+    #hud-bar {
+      position: fixed !important;
+      top: 12px !important;
+      right: 12px !important;
+      display: flex !important;
+      gap: 8px !important;
+      z-index: 2147483647 !important;
+      opacity: 0.65;
+      transition: opacity 0.2s ease;
+      pointer-events: auto !important;
+    }
+
+    #hud-bar:hover {
+      opacity: 1;
+    }
+
+    .hud-btn {
+      background: rgba(18, 18, 22, 0.92) !important;
+      color: #fff !important;
+      border: 1px solid rgba(255, 255, 255, 0.4) !important;
+      border-radius: 6px !important;
+      padding: 6px 12px !important;
+      font-size: 11px !important;
+      font-weight: 700 !important;
+      letter-spacing: 0.5px !important;
+      cursor: pointer !important;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .hud-btn:hover {
+      background: #ffffff !important;
+      color: #111111 !important;
+    }
+
+    #loader-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 1200;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #ffffff;
+      padding: 20px;
+      transition: opacity 0.35s ease;
+    }
+
+    #loader-overlay.fade-out {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    #loading-card {
+      width: min(540px, 92vw);
+      padding: 24px 28px 26px;
+      background: #ffffff;
+      border: 1px solid #e4e4e7;
+      border-radius: 16px;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.12);
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #loader-img {
+      display: block;
+      width: 100%;
+      max-width: min(460px, 86vw);
+      max-height: 46vh;
+      height: auto;
+      margin: 0 auto 16px;
+      object-fit: contain;
+      border-radius: 10px;
+    }
+
+    #game-title {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 1.6px;
+      text-transform: uppercase;
+      color: #18181b;
+    }
+
+    #loader-status {
+      font-size: 14px;
+      font-weight: 600;
+      color: #27272a;
+      max-width: 90vw;
+      overflow-wrap: anywhere;
+    }
+
+    #loader-bar-track {
+      width: 100%;
+      height: 10px;
+      margin-top: 12px;
+      background: #e4e4e7;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    #loader-bar-fill {
+      width: 0%;
+      height: 100%;
+      background: #18181b;
+      transition: width 0.15s ease-out;
+    }
+
+    #loader-pct {
+      margin-top: 8px;
+      font-size: 12px;
+      font-family: monospace;
+      color: #52525b;
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud-bar">
+    <button class="hud-btn" id="btn-ab" onclick="openCloaked()">about:blank</button>
+    <button class="hud-btn" id="btn-fs" onclick="toggleFullscreen()">Fullscreen</button>
+  </div>
+
+  <div id="loader-overlay">
+    <div id="loading-card">
+      <img
+        id="loader-img"
+        src="https://raw.githubusercontent.com/AlexBoops/stuff4ports/main/singlefiled.png"
+        onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/gh/AlexBoops/stuff4ports@main/singlefiled.png'"
+        alt="PEAK"
+      />
+      <span id="game-title">PEAK</span>
+      <div id="loader-status">Preparing download...</div>
+      <div id="loader-bar-track">
+        <div id="loader-bar-fill"></div>
+      </div>
+      <div id="loader-pct">0%</div>
+    </div>
+  </div>
+
+  <div id="wrap">
+    <canvas id="unity-canvas" width="960" height="600" tabindex="-1"></canvas>
+  </div>
+
+  <script>
+    (function () {
+      var MANIFEST = {
+        data: {
+          file: "WebGL.data.unityweb",
+          parts: [
+            "WebGL.data.unityweb.part000",
+            "WebGL.data.unityweb.part001",
+            "WebGL.data.unityweb.part002",
+            "WebGL.data.unityweb.part003",
+            "WebGL.data.unityweb.part004",
+            "WebGL.data.unityweb.part005",
+            "WebGL.data.unityweb.part006",
+            "WebGL.data.unityweb.part007",
+            "WebGL.data.unityweb.part008",
+            "WebGL.data.unityweb.part009",
+            "WebGL.data.unityweb.part010",
+            "WebGL.data.unityweb.part011",
+            "WebGL.data.unityweb.part012"
+          ],
+          bytes: 241608952
+        },
+        code: {
+          file: "WebGL.wasm.unityweb",
+          bytes: 12657365
+        },
+        framework: {
+          file: "WebGL.framework.js.unityweb",
+          bytes: 85982
+        },
+        loader: {
+          file: "WebGL.loader.js",
+          bytes: 117365
+        }
+      };
+
+      var CDN_BASE = "https://cdn.jsdelivr.net/gh/AlexBoops/peak-port@main";
+      var BUILD = CDN_BASE + "/Build";
+
+      try {
+        if (CDN_BASE && location.protocol !== "file:" && location.origin !== "null") {
+          var u = new URL(window.location.href);
+          if (u.searchParams.get("cdn") !== CDN_BASE) {
+            u.searchParams.set("cdn", CDN_BASE);
+            history.replaceState(null, "", u.toString());
+          }
+        }
+      } catch (e) {}
+
+      var canvas = document.querySelector("#unity-canvas");
+      var barFill = document.getElementById("loader-bar-fill");
+      var pctEl = document.getElementById("loader-pct");
+      var statusEl = document.getElementById("loader-status");
+      var overlay = document.getElementById("loader-overlay");
+
+      function setMsg(t) {
+        if (statusEl) statusEl.textContent = t;
+      }
+
+      function setProgress(pct, label) {
+        var clamped = Math.max(0, Math.min(100, pct));
+        if (barFill) barFill.style.width = clamped.toFixed(1) + "%";
+        if (pctEl) pctEl.textContent = Math.floor(clamped) + "%";
+        if (label) setMsg(label);
+      }
+
+      function hideOverlay() {
+        if (!overlay) return;
+        overlay.classList.add("fade-out");
+        setTimeout(function () {
+          if (overlay && overlay.parentNode) overlay.remove();
+        }, 380);
+      }
+
+      function mb(bytes) {
+        return (bytes / 1048576).toFixed(1);
+      }
+
+      var TOTAL = MANIFEST.data.bytes + MANIFEST.framework.bytes + MANIFEST.code.bytes;
+      var downloaded = 0;
+
+      function report(label) {
+        var pct = TOTAL ? (downloaded / TOTAL) * 85 : 0;
+        setProgress(
+          pct,
+          "Downloading " + label + "... " + mb(downloaded) + " / " + mb(TOTAL) + " MB"
+        );
+      }
+
+      async function assemble(entry, label) {
+        var urls = entry.parts || [entry.file];
+        var buffers = [];
+        for (var i = 0; i < urls.length; i++) {
+          var url = BUILD + "/" + urls[i];
+          var res = await fetch(url);
+          if (!res.ok) throw new Error("Failed to fetch " + urls[i] + " (" + res.status + ")");
+          if (res.body && res.body.getReader) {
+            var reader = res.body.getReader();
+            while (true) {
+              var step = await reader.read();
+              if (step.done) break;
+              buffers.push(step.value);
+              downloaded += step.value.byteLength;
+              report(label);
+            }
+          } else {
+            var buf = await res.arrayBuffer();
+            buffers.push(buf);
+            downloaded += buf.byteLength;
+            report(label);
+          }
+        }
+        return URL.createObjectURL(new Blob(buffers));
+      }
+
+      (async function () {
+        try {
+          var dataUrl = await assemble(MANIFEST.data, "game data");
+          var frameworkUrl = await assemble(MANIFEST.framework, "framework");
+          var codeUrl = await assemble(MANIFEST.code, "code");
+
+          setProgress(87, "Loading Unity loader...");
+          var script = document.createElement("script");
+          script.src = BUILD + "/" + MANIFEST.loader.file;
+          script.onload = function () {
+            createUnityInstance(canvas, {
+              dataUrl: dataUrl,
+              frameworkUrl: frameworkUrl,
+              codeUrl: codeUrl,
+              streamingAssetsUrl: CDN_BASE + "/StreamingAssets",
+              companyName: "Aggro Crab & Landfall",
+              productName: "PEAK",
+              productVersion: "1.62.a"
+            }, function (p) {
+              setProgress(87 + p * 13, "Starting PEAK... " + Math.round(p * 100) + "%");
+            }).then(function (instance) {
+              window.unityInstance = instance;
+              hideOverlay();
+              if (canvas) try { canvas.focus(); } catch (e) {}
+            }).catch(function (e) {
+              setMsg("Failed to start: " + e);
+            });
+          };
+          script.onerror = function () {
+            setMsg("Failed to load " + script.src);
+          };
+          document.body.appendChild(script);
+        } catch (e) {
+          console.error(e);
+          setMsg(String(e));
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>
